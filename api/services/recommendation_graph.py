@@ -7,14 +7,11 @@ or adds standards.
 """
 from __future__ import annotations
 
-import logging
 import time
 from typing import Any, Optional, TypedDict
 
-from api.services import langchain_reasoning, reasoning, recommender, retrieval
+from api.services import langchain_reasoning, recommender, retrieval
 from pipeline.config import settings
-
-logger = logging.getLogger(__name__)
 
 
 class RecommendationState(TypedDict, total=False):
@@ -76,36 +73,38 @@ def _finish(state: RecommendationState) -> dict:
     status = state.get("state")
 
     if status == "no_results":
-        result = {
-            "query": state["query"],
-            "language": state.get("language", "en"),
-            "state": "no_results",
-            "message": "No standards in the current corpus matched this specification.",
-            "recommendations": [],
-            "timing_ms": {"retrieval": retrieval_ms, "total": retrieval_ms},
+        return {
+            "result": {
+                "query": state["query"],
+                "language": state.get("language", "en"),
+                "state": "no_results",
+                "message": "No standards in the current corpus matched this specification.",
+                "recommendations": [],
+                "timing_ms": {"retrieval": retrieval_ms, "total": retrieval_ms},
+            }
         }
-        return {"result": result}
 
     enriched = state["enriched"]
     if status == "low_confidence":
-        result = {
-            "query": state["query"],
-            "language": state["language"],
-            "state": "low_confidence",
-            "message": (
-                "No confident match. Consider adding technical detail such as "
-                "material, rating, dimensions or intended application."
-            ),
-            "recommendations": [
-                {key: value for key, value in item.items() if not key.startswith("_")}
-                for item in enriched[:3]
-            ],
-            "timing_ms": {
-                "retrieval": retrieval_ms,
-                "total": int((time.perf_counter() - started) * 1000),
-            },
+        return {
+            "result": {
+                "query": state["query"],
+                "language": state["language"],
+                "state": "low_confidence",
+                "message": (
+                    "No confident match. Consider adding technical detail such as "
+                    "material, rating, dimensions or intended application."
+                ),
+                "recommendations": [
+                    {key: value for key, value in item.items() if not key.startswith("_")}
+                    for item in enriched[:3]
+                ],
+                "timing_ms": {
+                    "retrieval": retrieval_ms,
+                    "total": int((time.perf_counter() - started) * 1000),
+                },
+            }
         }
-        return {"result": result}
 
     reasoning_output = state.get("reasoning_output", {})
     justification_map = {

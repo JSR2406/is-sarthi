@@ -8,7 +8,7 @@ The API recommendation endpoint runs a LangGraph workflow:
 4. `justify` uses LangChain to call the configured chat provider with a Pydantic structured-output schema.
 5. `finish` assembles the existing response shape and expands allied-standard graph references.
 
-The LLM is explanatory only: it cannot select a standard. The structured response is checked against the exact IDs returned by retrieval, and provider/schema failures degrade to deterministic template justifications.
+The LLM is explanatory only: it cannot select a standard. The structured response is validated, every emitted IS identifier is allow-listed against retrieval, and missing explanations are supplied using the deterministic template. Provider and schema failures degrade to the deterministic template rather than failing recommendation requests.
 
 ## Configure a provider
 
@@ -24,6 +24,6 @@ IS_LLM_MODEL=claude-sonnet-4-6
 IS_LLM_API_KEY=...
 ```
 
-For local Ollama, set `IS_LLM_PROVIDER=local`, `IS_LLM_MODEL` to an installed model, and `IS_LOCAL_LLM_URL` to the Ollama generate endpoint (default `http://localhost:11434/api/generate`). The adapter derives the Ollama server URL for LangChain's chat integration. Tender text may be sensitive; use local mode where policy requires data to stay within the deployment boundary.
+For local Ollama, set `IS_LLM_PROVIDER=local`, `IS_LLM_MODEL` to an installed model, and `IS_LOCAL_LLM_URL` to the Ollama generate endpoint (default `http://localhost:11434/api/generate`). Tender text may be sensitive; use local mode where policy requires data to stay within the deployment boundary.
 
-The graph is compiled lazily on the first recommendation call. This keeps command-line/offline imports light and does not change the public `/api/v1/recommend` request or response contract. Run the focused tests with `pytest tests/test_recommendation_graph.py -q`.
+The graph is compiled lazily on the first recommendation call and keeps the existing public `/api/v1/recommend` request and response contract. Run focused tests with `pytest tests/test_recommendation_graph.py tests/test_langchain_reasoning.py -q`, or the complete suite with `make test`.

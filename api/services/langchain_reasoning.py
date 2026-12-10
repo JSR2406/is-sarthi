@@ -2,7 +2,8 @@
 
 The recommendation system—not the language model—selects standards. This
 adapter gives the existing reasoning layer a LangChain provider abstraction
-while preserving the project's deterministic fallback behavior.
+while preserving deterministic output when a model is unavailable or returns
+invalid/untrusted data.
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import logging
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from api.services import reasoning
 from pipeline.config import settings
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 class Justification(BaseModel):
     """One grounded explanation for one retrieved standard."""
 
+    model_config = ConfigDict(extra="forbid")
+
     is_number: str
     justification: str
     key_attributes: list[str] = Field(default_factory=list)
@@ -28,6 +31,8 @@ class Justification(BaseModel):
 
 class JustificationResponse(BaseModel):
     """Structured LLM response; standard IDs are checked against retrieval."""
+
+    model_config = ConfigDict(extra="forbid")
 
     sufficient: bool
     justifications: list[Justification] = Field(default_factory=list)
@@ -78,13 +83,13 @@ def generate_justifications(
 ) -> dict:
     """Generate and validate justifications for already-retrieved standards.
 
-    The provider returns a Pydantic-validated structure. We then apply a second
-    allow-list check to ensure it cannot add or substitute an IS number. Errors
-    degrade to the existing deterministic template, never to an API failure.
+    The provider returns a Pydantic-validated structure. We then apply an exact
+    allow-list check to ensure it cannot add or substitute an IS number. Missing
+    candidate explanations are filled using the existing deterministic template
+    so callers never silently receive a null justification. Provider, schema,
+    and output-validation failures degrade to that template as well.
     """
-    if not candidates:
-        return reasoning._stub(candidates, query)
-    if settings.llm_provider.lower() == "stub":
+    if not candidates or settings.llm_provider.lower() == "stub":
         return reasoning._stub(candidates, query)
 
     try:
@@ -97,17 +102,22 @@ def generate_justifications(
                 HumanMessage(content=reasoning.build_user_prompt(query, candidates, language)),
             ]
         )
-        if isinstance(result, JustificationResponse):
-            parsed = result.model_dump()
-        elif isinstance(result, dict):
-            parsed = JustificationResponse.model_validate(result).model_dump()
-        else:
-            parsed = JustificationResponse.model_validate(result).model_dump()
+        validated = JustificationResponse.model_validate(result)
+        parsed = validated.model_dump()
 
         allowed = {candidate["is_number"] for candidate in candidates}
         parsed["justifications"] = [
             item for item in parsed["justifications"] if item["is_number"] in allowed
         ]
+        present = {item["is_number"] for item in parsed["justifications"]}
+        if present != allowed:
+            fallback = reasoning._stub(candidates, query)
+            fallback_by_id = {item["is_number"]: item for item in fallback["justifications"]}
+            parsed["justifications"].extend(
+                fallback_by_id[is_number]
+                for is_number in allowed - present
+                if is_number in fallback_by_id
+            )
         if not parsed["justifications"]:
             logger.warning("LangChain response contained no retrieved standard IDs; using template")
             return reasoning._stub(candidates, query)
