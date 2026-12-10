@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.services import recommender, retrieval
+from api.services.recommendation_graph import recommend_with_graph
 from pipeline.db.stores import graph, postgres, vectors
 
 logging.basicConfig(level=logging.INFO)
@@ -69,15 +70,15 @@ def startup() -> None:
 
 @app.post("/api/v1/recommend")
 def recommend(request: RecommendRequest) -> dict:
-    """FR-201..FR-205 -- the core recommendation endpoint."""
+    """FR-201..FR-205 -- run the LangGraph recommendation workflow."""
     try:
-        return recommender.recommend(
+        return recommend_with_graph(
             request.query,
             top_k=request.top_k,
             include_withdrawn=request.include_withdrawn,
         )
     except Exception as exc:
-        logger.exception("Recommendation failed")
+        logger.exception("Recommendation graph failed")
         raise HTTPException(status_code=500, detail=str(exc))
 
 
@@ -96,7 +97,7 @@ async def recommend_document(file: UploadFile = File(...)) -> dict:
 
     segments = _segment_spec(text)
     results = [
-        {"segment": segment[:200], **recommender.recommend(segment, top_k=3)}
+        {"segment": segment[:200], **recommend_with_graph(segment, top_k=3)}
         for segment in segments[:10]
     ]
     return {"filename": file.filename, "segments_found": len(segments), "results": results}
@@ -204,7 +205,7 @@ def _segment_spec(text: str) -> list[str]:
     """
     import re
 
-    parts = re.split(r"\n\s*(?:\d+[\.\)]\s+|[a-z][\.\)]\s+|Item\s+\d+)", text)
+    parts = re.split(r"\n\s*(?:\d+[\.)]\s+|[a-z][\.)]\s+|Item\s+\d+)", text)
     segments = [
         re.sub(r"\s+", " ", part).strip()
         for part in parts

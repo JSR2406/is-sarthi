@@ -18,6 +18,13 @@ rank-bm25>=0.2.2
 numpy>=1.26
 scikit-learn>=1.4
 
+# --- LangChain providers + LangGraph orchestration ---
+langchain-core>=0.3.0
+langgraph>=0.2.0
+langchain-anthropic>=0.3.0
+langchain-openai>=0.2.0
+langchain-ollama>=0.2.0
+
 # --- extraction ---
 beautifulsoup4>=4.12
 lxml>=5.1
@@ -29,11 +36,9 @@ pandas>=2.2
 openpyxl>=3.1
 PyYAML>=6.0
 
-# --- llm providers (optional; pick one) ---
+# --- llm providers (legacy adapter + optional direct integrations) ---
 anthropic>=0.25
 # openai>=1.14
-
-# --- web search tool (Tavily; uses `requests` above, no extra dep required) ---
 
 # --- dev ---
 pytest>=8.0
