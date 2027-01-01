@@ -52,7 +52,7 @@ def build_context(candidates: list[dict]) -> str:
         scope = (candidate.get("scope") or candidate.get("document") or "")[:1200]
         blocks.append(
             f"[{candidate['is_number']}] {candidate.get('title','')}\n"
-            f"Status: {candidate.get('status','current')} | "
+            f"Status: {candidate.get('status','unknown')} | "
             f"Year: {candidate.get('year','unknown')}\n"
             f"Scope: {scope}"
         )
@@ -150,11 +150,10 @@ def _stub(candidates: list[dict], query: str) -> dict:
     justifications = []
     for candidate in candidates:
         text = f"{candidate.get('title','')} {candidate.get('scope','')}".lower()
-        overlap = sorted(term for term in query_terms if term in text)[:4]
+        overlap = sorted(query_terms & set(re.findall(r'[a-z]{4,}', text)))[:4]
         if overlap:
             reason = (
-                f"The scope of this standard covers "
-                f"{', '.join(overlap)} as described in the specification."
+                f"Retrieved text shares these terms with the specification: {', '.join(overlap)}. Verify applicability against the source."
             )
         else:
             reason = (
@@ -195,6 +194,20 @@ def _parse_json(raw: str) -> Optional[dict]:
     return None
 
 
+def ground_model_output(parsed: dict, candidates: list[dict], query: str) -> dict:
+    """No free-text model assertion has a verified evidence span. Use only
+    deterministic overlap descriptions. A model may veto sufficiency, not
+    create regulatory facts or override the retrieved evidence.
+    """
+    grounded = _stub(candidates, query)
+    if isinstance(parsed, dict) and parsed.get('sufficient') is False:
+        grounded['sufficient'] = False
+        grounded['caveat'] = 'Model requested further verification; evidence remains insufficient.'
+    else:
+        grounded['caveat'] = 'Evidence-based template mode; unverified model prose omitted.'
+    return grounded
+
+
 def generate_justifications(
     query: str, candidates: list[dict], language: str = "en"
 ) -> dict:
@@ -216,16 +229,4 @@ def generate_justifications(
     if not parsed:
         return _stub(candidates, query)
 
-    # Grounding enforcement: discard anything referring to a standard that was
-    # not retrieved. This is the check that makes IS-number hallucination
-    # structurally impossible rather than merely unlikely.
-    allowed = {candidate["is_number"] for candidate in candidates}
-    parsed["justifications"] = [
-        item
-        for item in parsed.get("justifications", [])
-        if item.get("is_number") in allowed
-    ]
-    if not parsed["justifications"]:
-        return _stub(candidates, query)
-
-    return parsed
+    return ground_model_output(parsed, candidates, query)

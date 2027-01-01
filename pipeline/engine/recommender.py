@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional
+from pipeline.utils.normalize import exact_designation, split_number_and_year
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,8 @@ def _match_sentence(kind: str, entry: dict) -> str:
 
 def _version_label(record: dict) -> str:
     year = record.get("year")
-    version = f"{record['is_number']}:{year}" if year else record["is_number"]
+    base, _ = split_number_and_year(record["is_number"])
+    version = f"{base}:{year}" if base and year else record["is_number"]
     amendments = record.get("amendments") or []
     if amendments:
         version += f" (Amdt {amendments[-1]['number']}, {amendments[-1].get('date', '')})"
@@ -57,11 +59,13 @@ def _version_label(record: dict) -> str:
 def recommend(corpus, query: str, top_k: int = 5,
               division: Optional[str] = None) -> dict:
     """Run the staged pipeline. `corpus` is a fitted HybridCorpus."""
+    top_k = max(1, min(top_k, 10))
     stages: dict[str, Any] = {"exact_hit": False, "pool": 0, "kept": 0,
                               "division": division or "All Divisions"}
 
     # Stage 1 — exact identifier lookup (short-circuit, highest trust).
-    exact = corpus.adapter.get_by_number((query or "").strip())
+    exact_key, edition = exact_designation(query)
+    exact = corpus.adapter.get_by_number((query or '').strip()) if exact_key else None
     if exact:
         stages["exact_hit"] = True
         record = exact
@@ -71,6 +75,11 @@ def recommend(corpus, query: str, top_k: int = 5,
         stages["kept"] = 1
         return {"query": query, "state": "ok", "recommendations": [rec],
                 "stages": stages}
+
+    if exact_key and not exact:
+        return {"query": query, "state": "low_confidence",
+                "message": "Exact designation or edition not in the corpus snapshot. Verify with BIS.",
+                "recommendations": [], "stages": stages}
 
     # Stages 2+3 — hybrid retrieval (dense semantic + sparse keyword, RRF fused).
     pool_k = max(top_k * POOL_MULTIPLIER, 20)
@@ -127,7 +136,10 @@ def _assemble(corpus, record: dict, query: str, confidence: float, band: str,
         "title_hindi": record.get("title_hindi"),
         "tier": tier,
         "is_enriched": tier == "enriched",
-        "status": record.get("status", "current"),
+        "status": record.get("status", "unknown"),
+        "source_url": record.get("source_url"),
+        "evidence_note": record.get("evidence_note"),
+        "newer_catalogue_edition": record.get("newer_catalogue_edition"),
         "department": record.get("department"),
         "department_name": record.get("department_name"),
         "aspect": record.get("aspect"),

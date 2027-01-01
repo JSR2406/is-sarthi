@@ -16,6 +16,7 @@ Tier 2 records contain only factual metadata; no fabricated scope or citations.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 import json
 import logging
 from pathlib import Path
@@ -29,6 +30,8 @@ from pipeline.classify import ROLE_LABELS, classify_all
 from pipeline.utils.normalize import (
     canonical_is_key,
     extract_all_is_references,
+    extract_versioned_is_references,
+    exact_designation,
     get_standard_family,
     is_equivalent_designation,
     normalize_is_number,
@@ -48,7 +51,8 @@ class UnifiedCorpusRecord:
     title: str
     tier: str  # "enriched" (Tier 1) or "catalogue" (Tier 2)
     source: str
-    status: str = "current"
+    source_url: Optional[str] = None
+    status: str = "unknown"
     year: Optional[int] = None
     published_on: Optional[str] = None
     valid_upto: Optional[str] = None
@@ -93,6 +97,8 @@ class UnifiedCorpusRecord:
             "tier": self.tier,
             "is_enriched": self.is_enriched,
             "sources": [self.source],
+            "source_url": self.source_url,
+            "evidence_note": "Corpus snapshot; verify current BIS edition and applicability before procurement use.",
             "alternate_designations": self.alternate_designations,
         }
 
@@ -114,6 +120,7 @@ class UnifiedCorpusAdapter:
         self.records_by_number: dict[str, dict] = {}
         self.canonical_map: dict[str, dict] = {}
         self.tier1_canonical_keys: set[str] = set()
+        self.edition_map: dict[tuple[str, int], dict] = {}
 
         self._canonical_overlap_count = 0
         self._build_unified_index()
@@ -133,7 +140,8 @@ class UnifiedCorpusAdapter:
                 title=s.get("title", ""),
                 tier="enriched",
                 source="Seed Enriched Corpus (Tier 1)",
-                status=s.get("status", "current"),
+                source_url=s.get("source_url"),
+                status=s.get("status", "unknown"),
                 year=s.get("year"),
                 department=s.get("division"),
                 department_name=None,
@@ -150,6 +158,8 @@ class UnifiedCorpusAdapter:
             self.records_by_number[raw_num] = rec_dict
             self.canonical_map[canon_key] = rec_dict
             self.tier1_canonical_keys.add(canon_key)
+            if isinstance(rec_dict.get('year'), int):
+                self.edition_map[(canon_key, rec_dict['year'])] = rec_dict
 
         # 2. Process Tier 2 Catalogue Records
         for b in self.tier2_raw:
@@ -170,6 +180,25 @@ class UnifiedCorpusAdapter:
                 if b_num not in tier1_rec.get("alternate_designations", []):
                     tier1_rec.setdefault("alternate_designations", []).append(b_num)
 
+                # Never attach another revision's metadata, scope or certification to this seed.
+                if year != tier1_rec.get('year') or year is None:
+                    different = self._catalogue_record(b, canon_key, year)
+                    self.records_by_number[b_num] = different
+                    if year is not None:
+                        self.edition_map[(canon_key, year)] = different
+                    if (year and tier1_rec.get('year') and year > tier1_rec['year']
+                            and different['status'] == 'current'):
+                        previous = tier1_rec.get('newer_catalogue_edition')
+                        if not previous or year > previous['year']:
+                            tier1_rec['newer_catalogue_edition'] = {
+                                'year': year, 'is_number': b_num, 'source_url': different.get('source_url'),
+                            }
+                    continue
+
+                if b.get('source_url') and not tier1_rec.get('source_url'):
+                    tier1_rec['source_url'] = b['source_url']
+                if b.get('withdrawn') is True and tier1_rec.get('status') != 'superseded':
+                    tier1_rec['status'] = 'withdrawn'
                 # Populate missing non-rich metadata from official catalogue
                 if not tier1_rec.get("published_on") and b.get("published_on"):
                     tier1_rec["published_on"] = b.get("published_on")
@@ -189,41 +218,36 @@ class UnifiedCorpusAdapter:
 
                 # Map BIS raw number to the enriched record for instant lookup
                 self.records_by_number[b_num] = tier1_rec
+                if year is not None:
+                    self.edition_map[(canon_key, year)] = tier1_rec
             else:
-                # Add as Tier-2 Catalogue Record
-                is_withdrawn = b.get("withdrawn", False)
-                status = "withdrawn" if is_withdrawn else "current"
-
-                rec = UnifiedCorpusRecord(
-                    is_number=b_num,
-                    canonical_key=canon_key,
-                    title=b.get("title", ""),
-                    tier="catalogue",
-                    source="Official BIS Published Standards Catalogue (Tier 2)",
-                    status=status,
-                    year=year,
-                    published_on=b.get("published_on"),
-                    valid_upto=b.get("valid_upto"),
-                    department=b.get("department_alias"),
-                    department_name=b.get("department_name"),
-                    aspect=b.get("aspect"),
-                    degree_of_equivalence=b.get("degree_of_equivalence"),
-                    scope=None,  # Tier 2 carries NO fabricated scope
-                    normative_references=[],  # Tier 2 carries NO fabricated references
-                    certification=None,  # Tier 2 carries NO fabricated certification
-                    amendments=[],
-                    title_hindi=b.get("title_hindi"),
-                    raw_record=b,
-                )
-
-                rec_dict = rec.to_dict()
+                rec_dict = self._catalogue_record(b, canon_key, year)
                 self.records.append(rec_dict)
                 self.records_by_number[b_num] = rec_dict
-                if canon_key not in self.canonical_map or (
-                    status == "current"
-                    and self.canonical_map[canon_key].get("status") == "withdrawn"
+                if year is not None:
+                    self.edition_map[(canon_key, year)] = rec_dict
+                existing = self.canonical_map.get(canon_key)
+                if not existing or (
+                    rec_dict['status'] == 'current'
+                    and (existing.get('status') != 'current' or
+                         (year or 0) > (existing.get('year') or 0))
                 ):
                     self.canonical_map[canon_key] = rec_dict
+
+    @staticmethod
+    def _catalogue_record(b: dict, canon_key: str, year: Optional[int]) -> dict:
+        status = ("withdrawn" if b.get("withdrawn") is True else
+                  "current" if b.get("withdrawn") is False else "unknown")
+        return UnifiedCorpusRecord(
+            is_number=b["is_number"], canonical_key=canon_key,
+            title=b.get("title", ""), tier="catalogue",
+            source="Official BIS Published Standards Catalogue (Tier 2)",
+            source_url=b.get("source_url"), status=status, year=year,
+            published_on=b.get("published_on"), valid_upto=b.get("valid_upto"),
+            department=b.get("department_alias"), department_name=b.get("department_name"),
+            aspect=b.get("aspect"), degree_of_equivalence=b.get("degree_of_equivalence"),
+            title_hindi=b.get("title_hindi"), raw_record=b,
+        ).to_dict()
 
     def get_by_number(self, query_number: Optional[str]) -> Optional[dict]:
         """
@@ -234,11 +258,11 @@ class UnifiedCorpusAdapter:
         if not query_number:
             return None
         stripped = str(query_number).strip()
-        # Direct match
+        canon, year = exact_designation(stripped)
+        if year is not None:
+            return self.edition_map.get((canon, year))
         if stripped in self.records_by_number:
             return self.records_by_number[stripped]
-        # Canonical match
-        canon = normalize_is_number(stripped)
         if canon and canon in self.canonical_map:
             return self.canonical_map[canon]
         return None
@@ -403,20 +427,21 @@ class HybridCorpus:
         if not ranked:
             return
 
-        top_absolute = max(e["dense"] for e in ranked) or 1e-9
         runner_up = ranked[1]["dense"] if len(ranked) > 1 else 0.0
 
         for index, entry in enumerate(ranked):
             quality = min(1.0, entry["dense"] / 0.40)
             agreement = 1.0 if (entry["dense_rank"] and entry["sparse_rank"]) else 0.0
             margin = (
-                max(0.0, (top_absolute - runner_up) / top_absolute)
+                min(1.0, max(0.0, (entry['dense'] - runner_up) / 0.40))
                 if index == 0
                 else 0.0
             )
-            entry["confidence"] = round(
-                min(1.0, 0.65 * quality + 0.15 * agreement + 0.20 * margin), 3
-            )
+            confidence = min(1.0, 0.65 * quality + 0.15 * agreement + 0.20 * margin)
+            # A weak character-only match is not robust product evidence.
+            if not entry["sparse_rank"] and entry["dense"] < 0.20:
+                confidence = min(confidence, 0.24)
+            entry["confidence"] = round(confidence, 3)
 
     # --- Enrichment & Graph ---------------------------------------------
 
@@ -434,11 +459,14 @@ class HybridCorpus:
         seen: dict[str, dict] = {}
         frontier = [(record["is_number"], 0)]
 
-        while frontier:
+        depth = max(0, min(depth, 2))
+        while frontier and len(seen) < 30:
             current, hop = frontier.pop(0)
             if hop >= depth:
                 continue
-            for ref in self.graph.get(current, []):
+            for ref in self.graph.get(current, [])[:30]:
+                if len(seen) >= 30:
+                    break
                 target = ref["is_number"]
                 if target == is_number or target in seen:
                     continue
@@ -447,6 +475,8 @@ class HybridCorpus:
                     "is_number": target,
                     "title": target_rec.get("title") or ref.get("title"),
                     "status": target_rec.get("status", "unknown"),
+                    "source_url": target_rec.get("source_url"),
+                    "evidence": "corpus_record" if target_rec else "reference_only",
                     "ref_type": ref["ref_type"],
                     "role": ROLE_LABELS.get(ref["ref_type"], "Related product"),
                     "hop": hop + 1,
@@ -481,7 +511,7 @@ class HybridCorpus:
             overlap = sorted(t for t in terms if t in text)[:4]
             if overlap:
                 return (
-                    f"Scope covers {', '.join(overlap)} as described in the specification."
+                    f"Retrieved scope shares these terms with the specification: {', '.join(overlap)}. Verify applicability in the source."
                 )
             return "Closest semantic match; review the scope before citing."
 
@@ -490,7 +520,7 @@ class HybridCorpus:
         aspect = record.get("aspect") or "Standard"
         return (
             f"National catalogue match from BIS {dept} ({aspect}). "
-            f"Verified active standard in published Indian Standards catalogue."
+            f"Catalogue status in this snapshot: {record.get('status', 'unknown')}. Full scope and current applicability are not verified."
         )
 
     # --- Public Endpoints -----------------------------------------------
@@ -500,7 +530,12 @@ class HybridCorpus:
         Recommend standards matching a query across both Tier 1 and Tier 2.
         Preserves Tier-1 rich dossiers and Tier-2 national catalogue coverage.
         """
-        ranked = self.retrieve(query, top_k=top_k)
+        # Exact dated lookups share the same no-substitution behavior as staged API.
+        exact_key, _ = exact_designation(query)
+        if exact_key:
+            from pipeline.engine.recommender import recommend as staged_recommend
+            return staged_recommend(self, query, top_k=top_k)
+        ranked = self.retrieve(query, top_k=max(1, min(top_k, 10)))
         if not ranked or ranked[0]["confidence"] < 0.25:
             return {
                 "query": query,
@@ -517,7 +552,8 @@ class HybridCorpus:
             amendments = record.get("amendments") or []
             year = record.get("year")
 
-            version = f"{record['is_number']}:{year}" if year else record["is_number"]
+            base, embedded_year = split_number_and_year(record["is_number"])
+            version = f"{base}:{year}" if base and year else record["is_number"]
             if amendments:
                 version += f" (Amdt {amendments[-1]['number']}, {amendments[-1].get('date','')})"
 
@@ -529,7 +565,7 @@ class HybridCorpus:
                     "title_hindi": record.get("title_hindi"),
                     "tier": tier,
                     "is_enriched": tier == "enriched",
-                    "status": record.get("status", "current"),
+                    "status": record.get("status", "unknown"),
                     "department": record.get("department"),
                     "department_name": record.get("department_name"),
                     "aspect": record.get("aspect"),
@@ -537,6 +573,9 @@ class HybridCorpus:
                     "valid_upto": record.get("valid_upto"),
                     "superseded_by": record.get("superseded_by"),
                     "latest_version": version,
+                    "source_url": record.get("source_url"),
+                    "evidence_note": record.get("evidence_note"),
+                    "newer_catalogue_edition": record.get("newer_catalogue_edition"),
                     "confidence": entry["confidence"],
                     "band": (
                         "High"
@@ -566,19 +605,20 @@ class HybridCorpus:
         Resolves both Tier 1 and Tier 2 standards using canonical matching.
         """
         cited = extract_all_is_references(spec_text)
+        cited_versions = extract_versioned_is_references(spec_text)
         issues, suggestions, suggested_additions = [], [], []
 
-        for is_number in cited:
-            record = self.adapter.get_by_number(is_number)
+        for designation in cited_versions:
+            is_number, _ = split_number_and_year(designation)
+            record = self.adapter.get_by_number(designation)
             if not record:
                 issues.append(
                     {
                         "is_number": is_number,
                         "severity": "info",
-                        "issue": "Not found in unified corpus",
+                        "issue": f"Edition or designation {designation} not found in unified corpus",
                         "action": ("Verify on the BIS portal (bis.gov.in → Know Your Standards). "
-                                   "Check the exact year/part — catalogue coverage is complete for "
-                                   "numbers but thin for rare parts and very recent revisions."),
+                                   "Check the exact year/part — catalogue coverage is incomplete."),
                     }
                 )
                 # Beyond-corpus help: same-family records that DO exist, clearly
@@ -599,7 +639,7 @@ class HybridCorpus:
                             })
                 continue
 
-            status = record.get("status", "current")
+            status = record.get("status", "unknown")
             tier = record.get("tier", "catalogue")
 
             # Check withdrawn / superseded status
@@ -609,8 +649,8 @@ class HybridCorpus:
                     {
                         "is_number": is_number,
                         "severity": "high",
-                        "issue": f"Standard is {status} in official BIS catalogue",
-                        "action": f"Replace with {successor}"
+                        "issue": f"{designation} is recorded as {status} in the corpus snapshot",
+                        "action": f"Verify possible successor {successor} with BIS before replacing."
                         if successor
                         else "Consult latest BIS catalogue for active successor.",
                     }
@@ -618,7 +658,11 @@ class HybridCorpus:
 
             # Check review date expiration
             valid_upto = record.get("valid_upto")
-            if valid_upto and str(valid_upto) < "2026-09-27":
+            try:
+                review_lapsed = bool(valid_upto) and date.fromisoformat(str(valid_upto)) < date.today()
+            except ValueError:
+                review_lapsed = False
+            if review_lapsed:
                 issues.append(
                     {
                         "is_number": is_number,
@@ -635,8 +679,8 @@ class HybridCorpus:
                     {
                         "is_number": is_number,
                         "severity": "medium",
-                        "issue": f"{certification['scheme']} certification is mandatory under applicable QCO",
-                        "action": f"Require BIS {certification.get('scheme_label', 'certification')} in tender submission criteria.",
+                        "issue": f"Snapshot records {certification.get('scheme', 'BIS')} certification as mandatory; current QCO applicability is unverified",
+                        "action": f"Verify applicable BIS {certification.get('scheme_label', 'certification')} requirements, effective dates and exemptions before drafting criteria.",
                     }
                 )
 
@@ -645,6 +689,8 @@ class HybridCorpus:
                 {
                     "is_number": is_number,
                     "canonical_key": record.get("canonical_key"),
+                    "cited_edition": designation,
+                    "source_url": record.get("source_url"),
                     "title": record.get("title"),
                     "tier": tier,
                     "status": status,
@@ -652,8 +698,9 @@ class HybridCorpus:
                 }
             )
 
-        for is_num in cited:
-            rec = self.adapter.get_by_number(is_num)
+        for designation in cited_versions:
+            is_num, _ = split_number_and_year(designation)
+            rec = self.adapter.get_by_number(designation)
             if rec and rec.get("tier") == "enriched":
                 for ref in self.graph.get(rec.get("is_number", is_num), []):
                     target = ref["is_number"]
@@ -671,6 +718,7 @@ class HybridCorpus:
 
         return {
             "cited": cited,
+            "cited_versions": cited_versions,
             "standards_checked": len(cited),
             "valid_standards": len(suggestions),
             "issues": issues,

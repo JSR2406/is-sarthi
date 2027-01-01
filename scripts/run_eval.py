@@ -80,8 +80,9 @@ def evaluate(engine, cases: list[dict], allied_check: bool = True) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--online", action="store_true",
-                        help="Evaluate the production retrieval stack")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--online", action="store_true", help="Evaluate the production retrieval stack")
+    mode.add_argument("--hybrid-seed", action="store_true", help="Evaluate staged hybrid TF-IDF on seed only (offline)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
@@ -93,6 +94,13 @@ def main() -> int:
 
         engine = lambda q: recommend(q, top_k=5)  # noqa: E731
         label = "production stack (e5 + BM25 + cross-encoder)"
+    elif args.hybrid_seed:
+        from pipeline.db.unified_corpus import HybridCorpus
+        from pipeline.engine.recommender import recommend
+        with open(SEED) as handle:
+            corpus = HybridCorpus(json.load(handle), [])
+        engine = lambda q: recommend(corpus, q, top_k=5)  # noqa: E731
+        label = "staged hybrid TF-IDF (seed-only, offline)"
     else:
         from scripts.demo_offline import OfflineCorpus
 

@@ -270,10 +270,15 @@ def confidence_band(score: float) -> str:
 def retrieve(query: str, top_k: Optional[int] = None,
              include_withdrawn: bool = False) -> list[Candidate]:
     """Full four-stage retrieval."""
-    top_k = top_k or settings.final_top_k
+    top_k = max(1, min(top_k or settings.final_top_k, 10))
 
     dense = dense_search(query, settings.dense_top_k, include_withdrawn)
     sparse = sparse_search(query, settings.sparse_top_k)
+    # Filtering after both retrieval arms prevents the dense fallback or BM25
+    # from silently restoring withdrawn/unknown records.
+    if not include_withdrawn:
+        dense = [item for item in dense if item.metadata.get('status') == 'current']
+        sparse = [item for item in sparse if item.metadata.get('status') == 'current']
     fused = reciprocal_rank_fusion(dense, sparse)
     reranked = rerank(query, fused[: settings.dense_top_k], settings.rerank_top_k)
     compute_confidence(reranked)

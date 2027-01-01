@@ -56,7 +56,7 @@ def test_langchain_filters_unknown_ids_and_fills_missing_retrieved_ids(monkeypat
     assert {item["is_number"] for item in result["justifications"]} == {
         "IS 1234", "IS 5678"
     }
-    assert next(item for item in result["justifications"] if item["is_number"] == "IS 1234")["justification"] == "Matches cable scope."
+    assert next(item for item in result["justifications"] if item["is_number"] == "IS 1234")["justification"] != "Matches cable scope."
 
 
 def test_provider_error_degrades_to_deterministic_output(monkeypatch):
