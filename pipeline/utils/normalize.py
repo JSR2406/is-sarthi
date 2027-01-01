@@ -123,3 +123,22 @@ def extract_all_is_references(text: Optional[str]) -> list[str]:
         if key and key not in seen:
             seen.append(key)
     return seen
+
+
+def exact_designation(raw: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+    """Strict lookup: a natural-language sentence is not an exact identifier."""
+    if not raw or not _IS_PATTERN.fullmatch(str(raw).strip()):
+        return None, None
+    return split_number_and_year(raw)
+
+
+def extract_versioned_is_references(text: Optional[str]) -> list[str]:
+    """Preserve edition years independently, while the legacy extractor stays canonical."""
+    seen: list[str] = []
+    for match in _IS_PATTERN.finditer(text or ""):
+        key, year = split_number_and_year(match.group(0))
+        if key:
+            designation = f"{key}:{year}" if year is not None else key
+            if designation not in seen:
+                seen.append(designation)
+    return seen

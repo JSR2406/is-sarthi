@@ -24,7 +24,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from scripts.demo_offline import OfflineCorpus
-from pipeline.utils.normalize import extract_all_is_references, normalize_is_number, split_number_and_year
+from pipeline.utils.normalize import extract_all_is_references, extract_versioned_is_references, normalize_is_number, split_number_and_year
 from pipeline.classify import ROLE_LABELS
 from pipeline.scrapers.doc_extractor import extract_document_text
 from pipeline.scrapers.pdf_extractor import extract_text_from_pdf
@@ -90,115 +90,44 @@ def get_hybrid_corpus() -> HybridCorpus:
 # Helpers
 # -----------------------------------------------------------------------------
 def generate_tender_clause(rec: dict) -> str:
-    """
-    Generate legally compliant, enforceable tender specification clause.
-    Incorporates distinct certification scheme requirements (ISI/QCO, CRS, Hallmarking)
-    and allied standards categorized across the role taxonomy (Test method, Safety,
-    Installation, Related product, Terminology).
-    """
-    is_num = rec.get("is_number", "IS XXXX")
-    latest = rec.get("latest_version") or is_num
+    """Produce a review-only procurement note, not a legal enforceability claim."""
+    number = rec.get("latest_version") or rec.get("is_number", "Unknown designation")
     title = rec.get("title", "")
-    cert = rec.get("certification") or {}
-
-    clause_idx = 1
-    clause = [
-        f"{clause_idx}. Standard Conformity: The supplied materials/equipment shall strictly conform to {latest} "
-        f"('{title}'), including all up-to-date amendments issued by the Bureau of Indian Standards (BIS)."
+    status = rec.get("status", "unknown")
+    lines = [
+        "DRAFT FOR PROCUREMENT REVIEW — not a verified enforceable clause.",
+        f"Standard Conformity candidate: {number} ({title}). Snapshot status: {status}. "
+        "Confirm the exact current BIS edition, amendments, scope and product applicability before specifying.",
     ]
-
-    # Granular Certification Scheme Handling
-    if cert.get("mandatory") or cert.get("scheme"):
-        scheme = str(cert.get("scheme") or "ISI").strip().upper()
-        product = cert.get("product") or "this item"
-        clause_idx += 1
-
+    if rec.get("newer_catalogue_edition"):
+        lines.append("A newer catalogue edition is present; do not transfer the earlier edition's scope or certification without review.")
+    if status != "current":
+        lines.append("Do not use this record as a confirmed current specification.")
+    cert = rec.get("certification") or {}
+    if cert.get("scheme"):
+        scheme = str(cert["scheme"]).upper()
         if scheme == "CRS":
-            clause.append(
-                f"{clause_idx}. Mandatory Compulsory Registration (CRS): The product ('{product}') must be registered "
-                f"under the BIS Compulsory Registration Scheme (CRS) pursuant to Scheme-II of BIS (Conformity Assessment) "
-                f"Regulations, 2018. Bidders must furnish a valid BIS Registration number (R-number) and affix the standard "
-                f"words 'Self Declaration - Conforming to {is_num}' on packaging. Unregistered products shall be summarily rejected."
-            )
+            label = "Compulsory Registration Scheme (CRS), R-number"
         elif scheme == "HALLMARKING":
-            clause.append(
-                f"{clause_idx}. Mandatory BIS Hallmarking: All articles ('{product}') must bear mandatory BIS Hallmarking "
-                f"with a 6-digit alphanumeric Hallmarking Unique Identification (HUID) and fineness grade in accordance with "
-                f"the Bureau of Indian Standards (Hallmarking) Regulations. Bids offering non-hallmarked articles shall be rejected."
-            )
-        else:  # Standard ISI / QCO
-            scheme_label = cert.get("scheme_label") or "BIS Product Certification (ISI mark)"
-            clause.append(
-                f"{clause_idx}. Mandatory Certification ({scheme_label}): The product must bear the valid Standard ISI Mark "
-                f"under Scheme-I of BIS (Conformity Assessment) Regulations, 2018, as mandated by the applicable Gazette "
-                f"Quality Control Order (QCO). Bidders must hold an active CM/L BIS license on bid submission date. "
-                f"Uncertified bids shall be summarily rejected."
-            )
-
-    # Allied Standards by Taxonomy Role
+            label = "BIS Hallmarking, HUID"
+        else:
+            label = "Standard ISI Mark, Quality Control Order (QCO)"
+        lines.append(f"Certification evidence in snapshot: {label}. Verify the applicable official order, effective dates and exemptions before adding bid requirements.")
+    else:
+        lines.append("Certification applicability is unknown from this record; absence of a flag is not exemption evidence.")
     allied = rec.get("allied") or rec.get("allied_standards", {}).get("by_role", {})
-    if allied:
-        # 1. Test methods
-        test_methods = [
-            item["is_number"]
-            for item in allied.get("Test method", allied.get("test_method", []))
-        ]
-        if test_methods:
-            clause_idx += 1
-            clause.append(
-                f"{clause_idx}. Acceptance & Routine Testing: Acceptance testing, lot sampling, and routine quality verification "
-                f"at vendor premises shall strictly comply with test procedures prescribed in {', '.join(test_methods[:4])}."
-            )
-
-        # 2. Safety
-        safety = [
-            item["is_number"]
-            for item in allied.get("Safety", allied.get("safety", []))
-        ]
-        if safety:
-            clause_idx += 1
-            clause.append(
-                f"{clause_idx}. Operational Safety & Environmental Protection: Equipment design, insulation barriers, and operational "
-                f"safety mechanisms shall strictly adhere to {', '.join(safety[:3])}."
-            )
-
-        # 3. Installation & Erection
-        installation = [
-            item["is_number"]
-            for item in allied.get("Installation", allied.get("installation", []))
-        ]
-        if installation:
-            clause_idx += 1
-            clause.append(
-                f"{clause_idx}. Installation & Code of Practice: Field erection, mounting, laying, earthing, and commissioning "
-                f"practices shall strictly follow {', '.join(installation[:3])}."
-            )
-
-        # 4. Related Products & Raw Materials
-        related_products = [
-            item["is_number"]
-            for item in allied.get("Related product", allied.get("related_product", []))
-        ]
-        if related_products:
-            clause_idx += 1
-            clause.append(
-                f"{clause_idx}. Normative Raw Materials & Feedstocks: Sub-components, conductors, and raw materials used in manufacture "
-                f"shall conform to {', '.join(related_products[:3])}."
-            )
-
-        # 5. Terminology & Definitions
-        terminology = [
-            item["is_number"]
-            for item in allied.get("Terminology", allied.get("terminology", []))
-        ]
-        if terminology:
-            clause_idx += 1
-            clause.append(
-                f"{clause_idx}. Terminology & Standards Nomenclature: Technical definitions, ratings, and engineering nomenclature "
-                f"shall be interpreted in accordance with {', '.join(terminology[:3])}."
-            )
-
-    return "\n\n".join(clause)
+    refs = []
+    for role, items in allied.items():
+        for item in items:
+            if item.get("evidence") == "corpus_record" and item.get("status") == "current":
+                refs.append(f"{item.get('is_number')} ({role})")
+            if len(refs) >= 10:
+                break
+        if len(refs) >= 10:
+            break
+    if refs:
+        lines.append("Related references for review, not mandatory additions: " + ", ".join(refs))
+    return "\n\n".join(lines)
 
 
 # -----------------------------------------------------------------------------
@@ -370,35 +299,14 @@ def list_divisions():
 
 
 def resolve_standard_detail(is_number: str) -> dict:
-    canonical = normalize_is_number(is_number) or is_number
-    # 1. Tier 1 seed records first
-    record = corpus.by_number.get(is_number) or corpus.by_number.get(canonical)
-    if not record:
-        split_num, _ = split_number_and_year(is_number)
-        if split_num:
-            record = corpus.by_number.get(split_num)
-    if record:
-        enriched = dict(record)
-        enriched["tender_clause"] = generate_tender_clause(record)
-        enriched["allied_by_role"] = corpus.allied(canonical, query=record.get("title", ""))
-        enriched["tier"] = "enriched"
-        enriched["is_enriched"] = True
-        return enriched
-
-    # 2. Check Unified Corpus (Tier 2 Catalogue)
     hc = get_hybrid_corpus()
-    record = hc.adapter.get_by_number(is_number) or hc.adapter.get_by_number(canonical)
-    if not record:
-        split_num, _ = split_number_and_year(is_number)
-        if split_num:
-            record = hc.adapter.get_by_number(split_num)
+    record = hc.adapter.get_by_number(is_number)
     if not record:
         raise HTTPException(status_code=404, detail=f"Standard '{is_number}' not found.")
-
-    enriched = dict(record)
-    enriched["tender_clause"] = generate_tender_clause(record)
-    enriched["allied_by_role"] = {}
-    return enriched
+    result = dict(record)
+    result["allied_by_role"] = hc.allied(record["is_number"], record.get("title", "")) if record.get("tier") == "enriched" else {}
+    result["tender_clause"] = generate_tender_clause({**record, "allied": result["allied_by_role"]})
+    return result
 
 
 def _fallback_graph(hc, record: dict, target_num: str,
@@ -442,6 +350,7 @@ def _fallback_graph(hc, record: dict, target_num: str,
                     "target": target_num,
                     "role": "Cited by",
                     "kind": "cited_by",
+                    "evidence_note": "Edition unverified; do not infer normative applicability.",
                 })
                 seen.add(src)
                 break
@@ -478,41 +387,20 @@ def _fallback_graph(hc, record: dict, target_num: str,
 
 
 def resolve_standard_graph(is_number: str, depth: int = 1) -> dict:
-    canonical = normalize_is_number(is_number) or is_number
-    record = corpus.by_number.get(is_number) or corpus.by_number.get(canonical)
+    hc = get_hybrid_corpus()
+    record = hc.adapter.get_by_number(is_number)
     if not record:
-        split_num, _ = split_number_and_year(is_number)
-        if split_num:
-            record = corpus.by_number.get(split_num)
-    if not record:
-        # Check Tier 2
-        hc = get_hybrid_corpus()
-        record = hc.adapter.get_by_number(is_number) or hc.adapter.get_by_number(canonical)
-        if not record:
-            split_num, _ = split_number_and_year(is_number)
-            if split_num:
-                record = hc.adapter.get_by_number(split_num)
-        if not record:
-            raise HTTPException(status_code=404, detail=f"Standard '{is_number}' not found.")
-
-        target_num = record.get("is_number", canonical)
-        # Catalogue record: no mapped normative refs — generate honest fallbacks
-        # (cited-by + labeled similarity) instead of a lonely node.
-        hc = get_hybrid_corpus()
-        extra_nodes, extra_edges = _fallback_graph(hc, record, target_num)
+        raise HTTPException(status_code=404, detail=f"Standard '{is_number}' not found.")
+    depth = max(1, min(depth, 2))
+    canonical = record["is_number"]
+    if record.get("tier") != "enriched":
+        extra_nodes, extra_edges = _fallback_graph(hc, record, canonical)
         return {
-            "target": target_num,
-            "nodes": [
-                {
-                    "id": target_num,
-                    "label": target_num,
-                    "title": record.get("title", ""),
-                    "status": record.get("status", "current"),
-                    "division": record.get("division") or record.get("department") or "BIS",
-                    "tier": record.get("tier", "catalogue"),
-                    "is_target": True,
-                }
-            ] + extra_nodes,
+            "target": canonical,
+            "nodes": [{"id": canonical, "label": canonical, "title": record.get("title", ""),
+                       "status": record.get("status", "unknown"),
+                       "division": record.get("division") or record.get("department") or "BIS",
+                       "tier": record.get("tier", "catalogue"), "is_target": True}] + extra_nodes,
             "edges": extra_edges,
         }
 
@@ -524,19 +412,21 @@ def resolve_standard_graph(is_number: str, depth: int = 1) -> dict:
         "id": canonical,
         "label": canonical,
         "title": record.get("title", ""),
-        "status": record.get("status", "current"),
+        "status": record.get("status", "unknown"),
         "division": record.get("division", "ETD"),
         "tier": "enriched",
         "is_target": True,
     })
 
     frontier = [(canonical, 0)]
-    while frontier:
+    while frontier and len(edges) < 30:
         current, hop = frontier.pop(0)
         if hop >= depth:
             continue
 
-        for ref in corpus.graph.get(current, []):
+        for ref in hc.graph.get(current, [])[:30]:
+            if len(edges) >= 30:
+                break
             child = ref["is_number"]
             role = ROLE_LABELS.get(ref.get("ref_type"), "Related product")
             edges.append({
@@ -547,14 +437,14 @@ def resolve_standard_graph(is_number: str, depth: int = 1) -> dict:
             })
 
             if child not in visited:
-                child_rec = corpus.by_number.get(child, {})
+                child_rec = hc.adapter.get_by_number(child) or {}
                 nodes.append({
                     "id": child,
                     "label": child,
                     "title": child_rec.get("title") or ref.get("title", ""),
-                    "status": child_rec.get("status", "current"),
+                    "status": child_rec.get("status", "unknown"),
                     "division": child_rec.get("division", "ETD"),
-                    "tier": "enriched",
+                    "tier": child_rec.get("tier", "reference_only"),
                     "is_target": False,
                 })
                 visited.add(child)
@@ -624,7 +514,7 @@ def build_extractive_summary(record: dict, query: Optional[str] = None,
 
 def _summary_facts(record: dict) -> list[str]:
     """One-line verifiable facts drawn only from stored fields."""
-    facts = [f"Status: {record.get('status', 'current')}."]
+    facts = [f"Status: {record.get('status', 'unknown')} (snapshot). Verify current applicability."]
     year = record.get("year")
     if year:
         facts.append(f"Edition year on record: {year}.")
@@ -634,7 +524,7 @@ def _summary_facts(record: dict) -> list[str]:
     cert = record.get("certification") or {}
     if cert.get("scheme"):
         facts.append(f"Certification: {cert.get('scheme_label') or cert.get('scheme')}"
-                     f"{' (mandatory)' if cert.get('mandatory') else ''}.")
+                     f"{' (recorded as mandatory in snapshot; verify applicable QCO)' if cert.get('mandatory') else ''}.")
     allied = record.get("allied") or {}
     total_allied = sum(len(v) for v in allied.values()) if isinstance(allied, dict) else 0
     if total_allied:
@@ -647,7 +537,7 @@ def summarize_standard(req: SummarizeRequest):
     """Extractive, fully grounded summary for one standard."""
     hc = get_hybrid_corpus()
     canonical = normalize_is_number(req.is_number.strip()) or req.is_number.strip()
-    record = hc.adapter.get_by_number(req.is_number.strip()) or hc.adapter.get_by_number(canonical)
+    record = hc.adapter.get_by_number(req.is_number.strip())
     if not record:
         raise HTTPException(status_code=404, detail=f"Standard '{req.is_number}' not found.")
     query = (req.query or "").strip() or None
@@ -844,7 +734,7 @@ def _ref_status_lines(message: str, corpus) -> tuple[list[str], list[dict]]:
     """
     lines, citations = [], []
     try:
-        refs = extract_all_is_references(message or "")
+        refs = extract_versioned_is_references(message or "")
     except Exception:
         refs = []
     for ref in refs[:5]:
@@ -854,9 +744,9 @@ def _ref_status_lines(message: str, corpus) -> tuple[list[str], list[dict]]:
         except Exception:
             record = None
         if record:
-            status = record.get("status", "current")
+            status = record.get("status", "unknown")
             line = (f"**{ref}** is in this corpus ({record.get('title', '')[:80]}). "
-                    f"Status: {status}.")
+                    f"Snapshot status: {status}. Verify current applicability with BIS.")
             if status in ("withdrawn", "superseded"):
                 successor = record.get("superseded_by")
                 line += f" Do not cite in new tenders" + (f" — successor: {successor}." if successor else ".")
@@ -896,6 +786,10 @@ def build_assistant_answer(result: dict, max_cites: int = 3, message: str = "",
     """
     state = result.get("state", "error")
     recs = result.get("recommendations", [])[:max_cites]
+    # An unknown cited edition cannot be answered by a neighbouring edition.
+    refs = extract_versioned_is_references(message or "")
+    if corpus and any(not corpus.adapter.get_by_number(ref) for ref in refs[:5]):
+        state, recs = "low_confidence", []
     scheme_notes = _scheme_explainer(message)
     prior_context = _memory_context_line(message, memory)
 
@@ -934,7 +828,7 @@ def build_assistant_answer(result: dict, max_cites: int = 3, message: str = "",
         f"Based on the BIS corpus, the closest match is **{top.get('is_number')}** — "
         f"{top.get('title', '')}.",
         f"Why: {top.get('justification', 'Closest semantic match.')}",
-        f"Status: {top.get('status', 'current')} | Current edition: "
+        f"Snapshot status: {top.get('status', 'unknown')} | Recorded edition: "
         f"{top.get('latest_version', top.get('is_number'))} | "
         f"Confidence: {top.get('band', '')} ({top.get('confidence', '')}).",
     ]
@@ -942,12 +836,12 @@ def build_assistant_answer(result: dict, max_cites: int = 3, message: str = "",
     if cert.get("mandatory") or cert.get("scheme"):
         lines.append(
             f"Certification: {cert.get('scheme_label') or cert.get('scheme')} — "
-            "mandatory. State it explicitly in the tender."
+            "recorded in the snapshot. Verify current certification applicability before specifying."
         )
     allied = top.get("allied") or {}
     allied_names = [f"{role} ({len(items)})" for role, items in allied.items()][:4]
     if allied_names:
-        lines.append(f"Allied standards to cite: {', '.join(allied_names)}.")
+        lines.append(f"Allied references to review: {', '.join(allied_names)}.")
     if len(recs) > 1:
         others = ", ".join(r.get("is_number", "") for r in recs[1:])
         lines.append(f"Also relevant: {others}. Open a citation for its dossier.")

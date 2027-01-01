@@ -107,6 +107,10 @@ def _finish(state: RecommendationState) -> dict:
         }
 
     reasoning_output = state.get("reasoning_output", {})
+    if reasoning_output.get("sufficient") is False:
+        return {"result": {"query": state["query"], "language": state["language"],
+                           "state": "low_confidence", "recommendations": [],
+                           "message": "Evidence insufficient; verify specification and source."}}
     justification_map = {
         item["is_number"]: item for item in reasoning_output.get("justifications", [])
     }

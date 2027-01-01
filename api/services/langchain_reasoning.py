@@ -105,23 +105,7 @@ def generate_justifications(
         validated = JustificationResponse.model_validate(result)
         parsed = validated.model_dump()
 
-        allowed = {candidate["is_number"] for candidate in candidates}
-        parsed["justifications"] = [
-            item for item in parsed["justifications"] if item["is_number"] in allowed
-        ]
-        present = {item["is_number"] for item in parsed["justifications"]}
-        if present != allowed:
-            fallback = reasoning._stub(candidates, query)
-            fallback_by_id = {item["is_number"]: item for item in fallback["justifications"]}
-            parsed["justifications"].extend(
-                fallback_by_id[is_number]
-                for is_number in allowed - present
-                if is_number in fallback_by_id
-            )
-        if not parsed["justifications"]:
-            logger.warning("LangChain response contained no retrieved standard IDs; using template")
-            return reasoning._stub(candidates, query)
-        return parsed
+        return reasoning.ground_model_output(parsed, candidates, query)
     except Exception:
         logger.exception("LangChain justification failed; using deterministic template")
         return reasoning._stub(candidates, query)

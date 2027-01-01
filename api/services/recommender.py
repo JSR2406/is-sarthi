@@ -56,7 +56,7 @@ def _enrich(candidate: retrieval.Candidate) -> dict:
         "is_number": candidate.is_number,
         "title": stored.get("title") or candidate.title,
         "year": stored.get("year") or candidate.metadata.get("year"),
-        "status": stored.get("status") or candidate.metadata.get("status", "current"),
+        "status": stored.get("status") or candidate.metadata.get("status", "unknown"),
         "division": stored.get("division") or candidate.metadata.get("division"),
         "scope": stored.get("scope") or candidate.document,
         "amendments": stored.get("amendments") or [],
@@ -131,7 +131,7 @@ def _certification(record: dict) -> Optional[dict]:
     return {
         "scheme": certification.get("scheme"),
         "label": certification.get("scheme_label") or certification.get("scheme"),
-        "mandatory": certification.get("mandatory", True),
+        "mandatory": certification.get("mandatory"),
         "effective_date": certification.get("effective_date"),
         "gazette_url": certification.get("gazette_url"),
         "product": certification.get("product"),
@@ -181,6 +181,9 @@ def recommend(
         }
 
     reasoning_output = reasoning.generate_justifications(query, enriched, language)
+    if reasoning_output.get("sufficient") is False:
+        return {"query": query, "language": language, "state": "low_confidence",
+                "message": "Evidence insufficient; verify the specification and source.", "recommendations": []}
     justification_map = {
         item["is_number"]: item for item in reasoning_output.get("justifications", [])
     }
